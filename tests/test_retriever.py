@@ -335,6 +335,25 @@ def test_rerank_candidates_widens_retrieval_and_keeps_k(
     assert len(docs) == 2
 
 
+def test_rerank_candidates_with_web_keeps_web_results_and_k_chunks(retriever):
+    web = [
+        Document(page_content=f"web {i}", metadata={"source": "duckduckgo"})
+        for i in range(2)
+    ]
+    r = _with_reranker(retriever, rerank_candidates=4, use_web=True)
+    with (
+        patch.object(Retriever, "_get_web_documents", return_value=web),
+        # the reranker puts both web results last
+        patch.object(Retriever, "rerank", side_effect=lambda q, d: d[::-1]),
+    ):
+        docs = r._get_relevant_documents(
+            "France", run_manager=MagicMock(), collection_name=_COLLECTION, k=2
+        )
+    chunks = [d for d in docs if d.metadata.get("source") != "duckduckgo"]
+    assert len(chunks) == 2
+    assert [d.page_content for d in docs[2:]] == ["web 1", "web 0"]
+
+
 def test_rerank_candidates_ignored_without_reranker(retriever):
     r = retriever.model_copy(update={"rerank_candidates": 4})
     with patch.object(Retriever, "retrieve", wraps=r.retrieve) as spy:

@@ -71,6 +71,8 @@ class RetrieverConfig:
     # LM scored by its "yes" token, with reranker_instruction as the task.
     reranker_type: RerankerType = "cross_encoder"
     reranker_instruction: str = _QWEN3_RERANKER_DEFAULT_INSTRUCTION
+    # qwen3 only: cap on the prompt length in tokens. The cross-encoder
+    # truncates at its tokenizer's model_max_length (512 for bge-reranker).
     reranker_max_length: int = 1024
     # Number of chunks retrieved for the reranker, of which the k best are kept.
     # None: the reranker reorders the k retrieved chunks only.
@@ -79,6 +81,14 @@ class RetrieverConfig:
     # None below gives by default a queue size of num_gpu * jobs_per_gpu * 10
     max_queue_size: Optional[int] = None
     pdf_processor: str = "PDFPyMuPDF4LLMProcessor"
+
+
+def _qwen3_prompt_ids(tok: Any) -> Tuple[List[int], List[int]]:
+    """Token ids of the fixed Qwen3-Reranker prompt parts (prefix, suffix)."""
+    return (
+        tok.encode(_QWEN3_RERANKER_PREFIX, add_special_tokens=False),
+        tok.encode(_QWEN3_RERANKER_SUFFIX, add_special_tokens=False),
+    )
 
 
 def _qwen3_room(max_length: int, fixed: int) -> int:
@@ -109,6 +119,8 @@ class Retriever(BaseRetriever):
     rrf_k: int = 60
     reranker_type: RerankerType = "cross_encoder"
     reranker_instruction: str = _QWEN3_RERANKER_DEFAULT_INSTRUCTION
+    # qwen3 only: cap on the prompt length in tokens. The cross-encoder
+    # truncates at its tokenizer's model_max_length (512 for bge-reranker).
     reranker_max_length: int = 1024
     rerank_candidates: Optional[int] = None
 
@@ -180,16 +192,7 @@ class Retriever(BaseRetriever):
                     # fail at start-up, not on the first query
                     _qwen3_room(
                         config.reranker_max_length,
-                        len(
-                            reranker_tokenizer.encode(
-                                _QWEN3_RERANKER_PREFIX, add_special_tokens=False
-                            )
-                        )
-                        + len(
-                            reranker_tokenizer.encode(
-                                _QWEN3_RERANKER_SUFFIX, add_special_tokens=False
-                            )
-                        ),
+                        sum(map(len, _qwen3_prompt_ids(reranker_tokenizer))),
                     )
                     # cast: transformers' typing of .to() on causal LMs rejects a device
                     reranker_model = cast(
@@ -443,8 +446,7 @@ class Retriever(BaseRetriever):
         truncated so that the prompt fits in reranker_max_length tokens."""
         tok, model = self.reranker_tokenizer, self.reranker_model
         assert tok is not None and model is not None
-        prefix = tok.encode(_QWEN3_RERANKER_PREFIX, add_special_tokens=False)
-        suffix = tok.encode(_QWEN3_RERANKER_SUFFIX, add_special_tokens=False)
+        prefix, suffix = _qwen3_prompt_ids(tok)
         room = _qwen3_room(self.reranker_max_length, len(prefix) + len(suffix))
         ids = [
             prefix
@@ -563,6 +565,7 @@ class Retriever(BaseRetriever):
         ) -> List[Document]:
             return [parse_result(result, i, offset) for i, result in enumerate(results)]
 
+        web_docs: List[Document] = []
         if self.use_web:
             web_docs = self._get_web_documents(query_input, max_results=self.k)
             milvus_docs = parse_results(results, len(web_docs))
@@ -578,7 +581,12 @@ class Retriever(BaseRetriever):
             docs = self.rerank(query_input, docs)
             rerank_elapsed = time.perf_counter() - time_start
             if widen:
-                docs = docs[:k]
+                # Keep the k best chunks; web results are kept as without
+                # rerank_candidates (up to k of them, on top of the k chunks).
+                web_ids = {id(d) for d in web_docs}
+                chunks = [d for d in docs if id(d) not in web_ids][:k]
+                kept = web_ids | {id(d) for d in chunks}
+                docs = [d for d in docs if id(d) in kept]
 
         self._retrieve_seconds += retrieve_elapsed
         self._rerank_seconds += rerank_elapsed

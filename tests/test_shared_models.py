@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from mmore import utils
 from mmore.rag.model import DenseModelConfig, SparseModelConfig
-from mmore.run_retriever import _models_key
 
 QWEN = "Qwen/Qwen3-Embedding-4B"
 
@@ -21,7 +20,6 @@ def test_models_key_includes_every_dense_setting():
         DenseModelConfig(model_name=QWEN, dtype="bfloat16"),
     ):
         assert utils.models_key(other, sparse) != utils.models_key(plain, sparse)
-        assert _models_key(other, sparse) != _models_key(plain, sparse)
 
 
 def test_shared_indexer_is_not_reused_across_settings(monkeypatch):
